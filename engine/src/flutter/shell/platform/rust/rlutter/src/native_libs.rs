@@ -196,7 +196,7 @@ mod tests {
         let project = Project {
             dir: "/p".into(),
             name: "demo".into(),
-            rust_shell: true,
+            rust_shell: crate::project::RustShell::Legacy(true),
         };
         assert_eq!(
             staging_dir(&project, BuildMode::Debug, None),
@@ -214,7 +214,7 @@ mod tests {
         let project = Project {
             dir: dir.clone(),
             name: "demo".into(),
-            rust_shell: true,
+            rust_shell: crate::project::RustShell::Legacy(true),
         };
         let staging = staging_dir(&project, BuildMode::Debug, None);
         fs::create_dir_all(&staging).unwrap();

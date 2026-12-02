@@ -8,7 +8,7 @@ use crate::{
     android_runner,
     cli::{CreateArgs, RustPlatform},
     mode::BuildMode,
-    project::{Project, enable_rust_shell_in_pubspec},
+    project::{Project, RustShell},
     sdk,
     templates::runner_files,
     util::{remove_path, run},
@@ -20,34 +20,37 @@ pub fn run_create(ctx: &Ctx, args: &CreateArgs) -> Result<()> {
         flutter_create(ctx, args, &dir)?;
     }
 
-    let project = Project::load(&dir)?;
-    let pubspec_path = dir.join("pubspec.yaml");
-    let pubspec = fs::read_to_string(&pubspec_path)?;
-    if let Some(patched) = enable_rust_shell_in_pubspec(&pubspec)? {
-        fs::write(&pubspec_path, patched)?;
-    }
-
+    let project = Project::configure(&dir, &args.rust_platforms)?;
+    let default_platforms = [RustPlatform::host()];
+    let platforms = if args.rust_platforms.is_empty() {
+        &default_platforms[..]
+    } else {
+        &args.rust_platforms
+    };
+    let selected = |platform| match &project.rust_shell {
+        RustShell::Platforms(_) => project.rust_shell_enabled(platform),
+        RustShell::Legacy(enabled) => *enabled && platforms.contains(&platform),
+    };
     write_runner(&project)?;
     ignore_build_outputs(&dir)?;
 
-    // Best effort: the project exists either way, and `rlutter build` repeats this.
-    let project = Project::load(&dir)?;
-    let android = args.rust_platforms.contains(&RustPlatform::Android);
     let org = args.org.as_deref().unwrap_or(DEFAULT_ORG);
-    let linux = args.rust_platforms.contains(&RustPlatform::Linux);
+    let android = selected(RustPlatform::Android);
+    if android {
+        // Flutter must see the Android project on the first pub get.
+        android_project::ensure(&project, org)?;
+    }
+
+    // Best effort: the project exists either way, and `rlutter build` repeats this.
     let prepared = prepare_sources(ctx, &project, BuildMode::Debug, |project| {
         if android {
             android_runner::ensure(project)?;
-            android_project::ensure(project, org)?;
         }
         Ok(())
     })
     .and_then(|()| {
         // So `cargo build` works in runner-rs/ right away.
-        if linux
-            || args.rust_platforms.contains(&RustPlatform::Windows)
-            || args.rust_platforms.contains(&RustPlatform::Macos)
-        {
+        if selected(RustPlatform::host()) {
             sdk::link_host(&project, &ctx.flutter, &ctx.sources, BuildMode::Debug)?;
         }
         Ok(())

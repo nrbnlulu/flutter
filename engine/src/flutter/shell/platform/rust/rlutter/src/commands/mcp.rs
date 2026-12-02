@@ -425,7 +425,7 @@ impl Backend for Sessions {
             }
             let path = path.canonicalize()?;
             let project = crate::project::Project::load(&path)?;
-            project.require_rust_shell()?;
+            project.require_rust_shell(crate::cli::RustPlatform::host())?;
             self.next_id += 1;
             let id = format!("session-{}", self.next_id);
             let mut args = self.args.clone();

@@ -64,7 +64,8 @@ pub struct PassthroughArgs {
     pub args: Vec<std::ffi::OsString>,
 }
 
-#[derive(Copy, Clone, Debug, PartialEq, Eq, ValueEnum)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, ValueEnum, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum RustPlatform {
     Linux,
     Windows,
@@ -72,13 +73,34 @@ pub enum RustPlatform {
     Android,
 }
 
+impl RustPlatform {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Linux => "linux",
+            Self::Windows => "windows",
+            Self::Macos => "macos",
+            Self::Android => "android",
+        }
+    }
+
+    pub fn host() -> Self {
+        if cfg!(windows) {
+            Self::Windows
+        } else if cfg!(target_os = "macos") {
+            Self::Macos
+        } else {
+            Self::Linux
+        }
+    }
+}
+
 #[derive(Args, Debug)]
 pub struct CreateArgs {
     /// Directory of the project to create or extend.
     pub dir: PathBuf,
 
-    /// Rust shells to generate.
-    #[arg(long, value_enum, value_delimiter = ',', default_value = if cfg!(windows) { "windows" } else if cfg!(target_os = "macos") { "macos" } else { "linux" })]
+    /// Rust-shell platforms for a new configuration (defaults to the host for new apps).
+    #[arg(long, value_enum, value_delimiter = ',')]
     pub rust_platforms: Vec<RustPlatform>,
 
     /// Organization, forwarded to `flutter create`.
@@ -143,7 +165,7 @@ pub struct AndroidBuildArgs {
     )]
     pub target_platform: Vec<Abi>,
 
-    /// Organization for the application id of a newly created `android-rs/`.
+    /// Organization for the application id of a newly created `android/`.
     #[arg(long, default_value = crate::android_project::DEFAULT_ORG)]
     pub org: String,
 }
@@ -387,16 +409,7 @@ mod tests {
         };
         assert_eq!(args.flutter_args, ["--platforms=android", "--empty"]);
         assert_eq!(args.org.as_deref(), Some("com.x"));
-        assert_eq!(
-            args.rust_platforms,
-            [if cfg!(windows) {
-                RustPlatform::Windows
-            } else if cfg!(target_os = "macos") {
-                RustPlatform::Macos
-            } else {
-                RustPlatform::Linux
-            }]
-        );
+        assert!(args.rust_platforms.is_empty());
     }
 
     #[test]
