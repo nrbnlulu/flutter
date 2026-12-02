@@ -22,14 +22,15 @@ rust-shell:
 ```
 
 Omitted or `false` platforms are disabled. `macos: true` is also supported.
-Existing `rust-shell: true` projects still work. Edit an existing platform map
-directly to opt in to another target.
+Existing `rust-shell: true` projects still work. On a project with a platform
+map, `rlutter create . --rust-platforms=android` enables Android while keeping
+the other settings.
 
 On Android, `rlutter build android` uses the real `android/` Gradle project and
 produces an APK under `android/app/build/outputs/apk/`. Existing `android-rs/`
 projects move to `android/` when rlutter prepares that target. If there was a
-separate Android project, it moves to `android.flutter-backup/`; review that
-backup for any configuration you still want in the active app. New projects
+separate Android project, it moves to the Git-ignored `android.flutter-backup/`.
+Review that backup for any configuration you still want in the active app. New projects
 include a launcher icon that `flutter_launcher_icons` can replace.
 
 ## Create a new application

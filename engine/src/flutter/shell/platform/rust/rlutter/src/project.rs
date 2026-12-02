@@ -27,8 +27,18 @@ impl Default for RustShell {
 #[derive(Deserialize)]
 struct Pubspec {
     name: String,
-    #[serde(rename = "rust-shell", default)]
-    rust_shell: RustShell,
+    #[serde(
+        rename = "rust-shell",
+        default,
+        deserialize_with = "deserialize_rust_shell"
+    )]
+    rust_shell: Option<RustShell>,
+}
+
+fn deserialize_rust_shell<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> std::result::Result<Option<RustShell>, D::Error> {
+    RustShell::deserialize(deserializer).map(Some)
 }
 
 #[derive(Debug, Clone)]
@@ -43,13 +53,31 @@ impl Project {
         let pubspec_path = dir.join("pubspec.yaml");
         let text = fs::read_to_string(&pubspec_path)
             .with_context(|| format!("cannot read {}", pubspec_path.display()))?;
-        let pubspec: Pubspec = serde_norway::from_str(&text)
-            .with_context(|| format!("invalid {}", pubspec_path.display()))?;
+        Self::from_pubspec(dir, &text)
+    }
+
+    fn from_pubspec(dir: &Path, text: &str) -> Result<Self> {
+        let pubspec: Pubspec = serde_norway::from_str(text)
+            .with_context(|| format!("invalid {}", dir.join("pubspec.yaml").display()))?;
         Ok(Self {
             dir: dir.to_owned(),
             name: pubspec.name,
-            rust_shell: pubspec.rust_shell,
+            rust_shell: pubspec.rust_shell.unwrap_or_default(),
         })
+    }
+
+    pub fn configure(dir: &Path, platforms: &[RustPlatform]) -> Result<Self> {
+        let path = dir.join("pubspec.yaml");
+        let original =
+            fs::read_to_string(&path).with_context(|| format!("cannot read {}", path.display()))?;
+        let Some(updated) = enable_rust_shell_in_pubspec(&original, platforms)
+            .with_context(|| format!("cannot configure {}", path.display()))?
+        else {
+            return Self::from_pubspec(dir, &original);
+        };
+        let project = Self::from_pubspec(dir, &updated)?;
+        fs::write(&path, updated).with_context(|| format!("write {}", path.display()))?;
+        Ok(project)
     }
 
     /// Finds the project containing the current directory.
@@ -123,39 +151,79 @@ impl Project {
     }
 }
 
-/// Inserts a platform map after the top-level `name:` line, keeping the
-/// rest of the file (comments, ordering) untouched. Returns `None` if the key
-/// is already present.
-pub fn enable_rust_shell_in_pubspec(
+/// Adds requested targets without changing the other platform flags.
+fn enable_rust_shell_in_pubspec(
     pubspec: &str,
     platforms: &[RustPlatform],
 ) -> Result<Option<String>> {
-    if pubspec.lines().any(|l| l.starts_with("rust-shell:")) {
-        return Ok(None);
-    }
-    let mut out = String::with_capacity(pubspec.len() + 24);
-    let mut inserted = false;
-    for line in pubspec.split_inclusive('\n') {
-        out.push_str(line);
-        if !inserted && line.starts_with("name:") {
-            if !line.ends_with('\n') {
-                out.push('\n');
-            }
-            out.push_str("rust-shell:\n");
-            for platform in platforms
+    let parsed: Pubspec = serde_norway::from_str(pubspec)?;
+    let has_config = parsed.rust_shell.is_some();
+    let mut enabled = match parsed.rust_shell {
+        Some(RustShell::Legacy(true)) => return Ok(None),
+        Some(_) if platforms.is_empty() => return Ok(None),
+        Some(RustShell::Platforms(configured)) => {
+            if platforms
                 .iter()
-                .copied()
-                .collect::<std::collections::BTreeSet<_>>()
+                .all(|platform| configured.get(platform) == Some(&true))
             {
-                out.push_str(&format!("  {}: true\n", platform.name()));
+                return Ok(None);
             }
-            inserted = true;
+            configured
         }
+        _ => BTreeMap::new(),
+    };
+    if platforms.is_empty() {
+        enabled.insert(RustPlatform::host(), true);
     }
-    if !inserted {
-        bail!("pubspec.yaml has no top-level `name:`");
+    enabled.extend(platforms.iter().map(|&platform| (platform, true)));
+
+    let mut block = String::from("rust-shell:\n");
+    for (platform, enabled) in enabled {
+        block.push_str(&format!("  {}: {enabled}\n", platform.name()));
     }
-    Ok(Some(out))
+    let key = if has_config { "rust-shell" } else { "name" };
+    let mut offset = 0;
+    for line in pubspec.split_inclusive('\n') {
+        let end = offset + line.len();
+        let matches_key = !line.starts_with(char::is_whitespace)
+            && line.split_once(':').is_some_and(|(prefix, _)| {
+                let prefix = prefix.trim_end();
+                prefix == key
+                    || prefix.strip_prefix('\'').and_then(|s| s.strip_suffix('\'')) == Some(key)
+                    || prefix.strip_prefix('"').and_then(|s| s.strip_suffix('"')) == Some(key)
+            });
+        if matches_key {
+            if has_config {
+                let mut value_end = end;
+                let mut next = end;
+                for continuation in pubspec[end..].split_inclusive('\n') {
+                    let trimmed = continuation.trim();
+                    if !continuation.starts_with(char::is_whitespace)
+                        && !trimmed.starts_with(['#', '}', ']'])
+                    {
+                        break;
+                    }
+                    next += continuation.len();
+                    if !trimmed.is_empty() && !trimmed.starts_with('#') {
+                        value_end = next;
+                    }
+                }
+                return Ok(Some(format!(
+                    "{}{block}{}",
+                    &pubspec[..offset],
+                    &pubspec[value_end..]
+                )));
+            }
+            let newline = if line.ends_with('\n') { "" } else { "\n" };
+            return Ok(Some(format!(
+                "{}{newline}{block}{}",
+                &pubspec[..end],
+                &pubspec[end..]
+            )));
+        }
+        offset = end;
+    }
+    bail!("pubspec.yaml has no editable top-level `{key}` key")
 }
 
 #[cfg(test)]
@@ -237,5 +305,40 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(patched, "name: demo\nrust-shell:\n  macos: true\n");
+    }
+
+    #[test]
+    fn configure_adds_explicit_platforms_without_resetting_existing_flags() {
+        let dir = tempdir("project_configure_platforms");
+        let path = dir.join("pubspec.yaml");
+        fs::write(
+            &path,
+            "name: demo\n# Keep this comment\ndescription: test\n",
+        )
+        .unwrap();
+        Project::configure(&dir, &[RustPlatform::Linux]).unwrap();
+        let original = fs::read_to_string(&path).unwrap().replace(
+            "  linux: true\n",
+            "  linux: true\n  windows: false\n  android: false\n",
+        );
+        fs::write(&path, original).unwrap();
+        let project = Project::configure(&dir, &[RustPlatform::Android]).unwrap();
+        assert!(project.rust_shell_enabled(RustPlatform::Linux));
+        assert!(project.rust_shell_enabled(RustPlatform::Android));
+        assert!(!project.rust_shell_enabled(RustPlatform::Windows));
+        assert_eq!(
+            fs::read_to_string(&path).unwrap(),
+            "name: demo\nrust-shell:\n  linux: true\n  windows: false\n  android: true\n# Keep this comment\ndescription: test\n"
+        );
+    }
+
+    #[test]
+    fn configure_leaves_invalid_pubspec_untouched() {
+        let dir = tempdir("project_configure_invalid");
+        let path = dir.join("pubspec.yaml");
+        let original = "name: demo\ndependencies: [\n";
+        fs::write(&path, original).unwrap();
+        assert!(Project::configure(&dir, &[RustPlatform::Android]).is_err());
+        assert_eq!(fs::read_to_string(&path).unwrap(), original);
     }
 }

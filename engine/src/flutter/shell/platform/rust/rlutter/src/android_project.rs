@@ -8,6 +8,7 @@ use anyhow::{Context, Result, bail};
 use crate::project::Project;
 
 pub const DEFAULT_ORG: &str = "com.example";
+const ANDROID_BACKUP: &str = "android.flutter-backup";
 
 struct File {
     path: &'static str,
@@ -159,6 +160,9 @@ pub fn ensure(project: &Project, org: &str) -> Result<bool> {
     lock.lock()?;
 
     let dir = android_dir(project);
+    if fs::symlink_metadata(project.dir.join(ANDROID_BACKUP)).is_ok() {
+        ignore_backup(&project.dir)?;
+    }
     let legacy = project.dir.join("android-rs");
     let has_legacy = legacy.join("app/build.gradle").is_file();
     if has_legacy {
@@ -200,7 +204,7 @@ fn replace_project(destination: &Path, source: &Path) -> Result<()> {
         if metadata.is_symlink() && same_directory(destination, source) {
             crate::util::remove_path(destination)?;
         } else {
-            let path = destination.with_file_name("android.flutter-backup");
+            let path = destination.with_file_name(ANDROID_BACKUP);
             match fs::symlink_metadata(&path) {
                 Ok(_) => bail!(
                     "cannot back up {}: {} already exists",
@@ -212,6 +216,11 @@ fn replace_project(destination: &Path, source: &Path) -> Result<()> {
                     return Err(error).with_context(|| format!("inspect {}", path.display()));
                 }
             }
+            ignore_backup(
+                destination
+                    .parent()
+                    .context("Android project has no parent")?,
+            )?;
             fs::rename(destination, &path).with_context(|| {
                 format!("back up {} to {}", destination.display(), path.display())
             })?;
@@ -237,6 +246,25 @@ fn replace_project(destination: &Path, source: &Path) -> Result<()> {
             "Backed up the previous Android project to {}",
             backup.display()
         );
+    }
+    Ok(())
+}
+
+fn ignore_backup(dir: &Path) -> Result<()> {
+    let path = dir.join(".gitignore");
+    let mut contents = match fs::read_to_string(&path) {
+        Ok(contents) => contents,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => String::new(),
+        Err(error) => return Err(error).with_context(|| format!("read {}", path.display())),
+    };
+    let rule = format!("/{ANDROID_BACKUP}");
+    if contents.trim_end().lines().last() != Some(rule.as_str()) {
+        if !contents.is_empty() && !contents.ends_with('\n') {
+            contents.push('\n');
+        }
+        contents.push_str(&rule);
+        contents.push('\n');
+        crate::util::write_if_changed(&path, &contents)?;
     }
     Ok(())
 }
@@ -560,6 +588,8 @@ mod tests {
         write_project(&legacy, &p, "my.company").unwrap();
         let dir = android_dir(&p);
         fs::create_dir_all(&dir).unwrap();
+        let gitignore = p.dir.join(".gitignore");
+        fs::write(&gitignore, "/android/custom.gradle").unwrap();
         fs::write(dir.join("custom.gradle"), "stock configuration").unwrap();
         let icon = Path::new("app/src/main/res/mipmap-mdpi/ic_launcher.png");
         fs::write(legacy.join(icon), "custom icon").unwrap();
@@ -572,6 +602,10 @@ mod tests {
         assert_eq!(
             fs::read_to_string(p.dir.join("android.flutter-backup/custom.gradle")).unwrap(),
             "stock configuration"
+        );
+        assert_eq!(
+            fs::read_to_string(gitignore).unwrap(),
+            "/android/custom.gradle\n/android.flutter-backup\n"
         );
     }
 

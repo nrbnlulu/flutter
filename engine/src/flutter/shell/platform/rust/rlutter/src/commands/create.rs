@@ -8,7 +8,7 @@ use crate::{
     android_runner,
     cli::{CreateArgs, RustPlatform},
     mode::BuildMode,
-    project::{Project, RustShell, enable_rust_shell_in_pubspec},
+    project::{Project, RustShell},
     sdk,
     templates::runner_files,
     util::{remove_path, run},
@@ -20,22 +20,13 @@ pub fn run_create(ctx: &Ctx, args: &CreateArgs) -> Result<()> {
         flutter_create(ctx, args, &dir)?;
     }
 
-    let pubspec_path = dir.join("pubspec.yaml");
-    let pubspec = fs::read_to_string(&pubspec_path)?;
+    let project = Project::configure(&dir, &args.rust_platforms)?;
     let default_platforms = [RustPlatform::host()];
     let platforms = if args.rust_platforms.is_empty() {
         &default_platforms[..]
     } else {
         &args.rust_platforms
     };
-    if let Some(patched) = enable_rust_shell_in_pubspec(&pubspec, platforms)? {
-        fs::write(&pubspec_path, patched)?;
-    }
-
-    let project = Project::load(&dir)?;
-    for &platform in &args.rust_platforms {
-        project.require_platform(platform)?;
-    }
     let selected = |platform| match &project.rust_shell {
         RustShell::Platforms(_) => project.rust_shell_enabled(platform),
         RustShell::Legacy(enabled) => *enabled && platforms.contains(&platform),
