@@ -1,10 +1,20 @@
 # Browser WebGPU textures
 
 Add `flutter_rust_webgpu` as a path dependency from `dart/flutter_rust_webgpu` in
-the Rust-shell source SDK. Use the normal `flutter run -d chrome` or
-`flutter build web` workflow with a stock Flutter SDK (verified with
-3.50.0-0.4.pre). The app supplies its own JavaScript or Rust/Wasm module; no
-native Rust runner is needed in the browser.
+the Rust-shell source SDK. From the app directory, launch Chrome with:
+
+```sh
+rlutter --flutter-root /path/to/stock/flutter run -d chrome
+rlutter --flutter-root /path/to/stock/flutter run -d chrome -- --wasm --web-port=8080
+```
+
+Use a Flutter SDK with matching framework and Web SDK artifacts (verified
+with stock Flutter 3.50.0-0.4.pre). The browser run delegates to Flutter, which
+also supports `-d edge` where available and `-d web-server` for opening the URL
+in a browser yourself. The app needs the standard Flutter `web/` directory
+and supplies its own JavaScript or Rust/Wasm module;
+no native Rust runner is needed in the browser. `flutter build web` packages the
+app for deployment.
 
 Create a `WebGpuTextureController` with the producer's browser `GPUDevice`, then
 put a `WebGpuTextureView` in your widget tree with bounded dimensions:
