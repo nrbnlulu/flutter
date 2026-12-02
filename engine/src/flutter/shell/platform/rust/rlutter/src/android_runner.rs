@@ -247,7 +247,7 @@ mod tests {
         let project = Project {
             dir,
             name: "demo".into(),
-            rust_shell: true,
+            rust_shell: crate::project::RustShell::Legacy(true),
         };
         fs::create_dir_all(project.runner_dir()).unwrap();
         let manifest = project.runner_dir().join("Cargo.toml");
@@ -265,7 +265,7 @@ mod tests {
         let project = Project {
             dir: crate::util::testing::tempdir("desktop_deferred_update"),
             name: "demo".into(),
-            rust_shell: true,
+            rust_shell: crate::project::RustShell::Legacy(true),
         };
         fs::create_dir_all(project.runner_dir()).unwrap();
         let manifest = project.runner_dir().join("Cargo.toml");

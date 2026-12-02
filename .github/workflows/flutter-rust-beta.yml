@@ -791,7 +791,7 @@ jobs:
           # of the previous rolling release or a link into the CI checkout.
           mkdir -p .dart_tool/flutter_rs/sdk
           tar -xzf "$GITHUB_WORKSPACE/build/flutter-rust-linux-x64.tar.gz" -C .dart_tool/flutter_rs/sdk
-          "$rlutter" create . --project-name standalone_smoke
+          "$rlutter" create . --project-name standalone_smoke --rust-platforms=linux,android
           "$rlutter" build linux
           test -f runner-rs/target/debug/data/flutter_assets/kernel_blob.bin
           "$rlutter" build linux --profile
@@ -852,7 +852,7 @@ jobs:
           from zipfile import ZipFile
 
           for mode in ('debug', 'release'):
-              apk = Path(f'android-rs/app/build/outputs/apk/{mode}/app-{mode}.apk')
+              apk = Path(f'android/app/build/outputs/apk/{mode}/app-{mode}.apk')
               with ZipFile(apk) as archive:
                   names = set(archive.namelist())
                   dex = b''.join(archive.read(name) for name in names

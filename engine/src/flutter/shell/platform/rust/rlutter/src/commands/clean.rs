@@ -2,6 +2,7 @@ use anyhow::Result;
 
 use super::Ctx;
 use crate::{
+    android_project,
     cli::CleanArgs,
     project::Project,
     util::{remove_path, run},
@@ -18,11 +19,17 @@ pub fn run_clean(ctx: &Ctx, args: &CleanArgs) -> Result<()> {
         flutter_rs.join("native_libs.json"),
         flutter_rs.join("plugins"),
         flutter_rs.join("android"),
-        project.dir.join("android-rs").join("build"),
-        project.dir.join("android-rs").join("app").join("build"),
-        project.dir.join("android-rs").join(".gradle"),
     ] {
         remove_path(&path)?;
+    }
+    let android = android_project::android_dir(&project);
+    let legacy = project.dir.join("android-rs");
+    let clean_android = android_project::is_rlutter_project(&android);
+    for output in ["build", "app/build", ".gradle"] {
+        remove_path(&legacy.join(output))?;
+        if clean_android {
+            remove_path(&android.join(output))?;
+        }
     }
     if args.all {
         let mut command = ctx.flutter.command(None);

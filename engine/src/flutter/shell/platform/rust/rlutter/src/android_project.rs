@@ -1,9 +1,9 @@
-//! The generated Gradle project in `android-rs/`, which packages the Rust
+//! The generated Gradle project in `android/`, which packages the Rust
 //! runner for Android. Created once and then owned by the user.
 
-use std::{fs, path::Path};
+use std::{fs, io, path::Path};
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 
 use crate::project::Project;
 
@@ -81,21 +81,37 @@ const FILES: &[File] = &[
         "app/src/main/res/values/styles.xml",
         "../templates/android-rs/app/src/main/res/values/styles.xml"
     ),
+    file!(
+        "app/src/main/res/mipmap-mdpi/ic_launcher.png",
+        "../templates/android-rs/app/src/main/res/mipmap-mdpi/ic_launcher.png"
+    ),
+    file!(
+        "app/src/main/res/mipmap-hdpi/ic_launcher.png",
+        "../templates/android-rs/app/src/main/res/mipmap-hdpi/ic_launcher.png"
+    ),
+    file!(
+        "app/src/main/res/mipmap-xhdpi/ic_launcher.png",
+        "../templates/android-rs/app/src/main/res/mipmap-xhdpi/ic_launcher.png"
+    ),
+    file!(
+        "app/src/main/res/mipmap-xxhdpi/ic_launcher.png",
+        "../templates/android-rs/app/src/main/res/mipmap-xxhdpi/ic_launcher.png"
+    ),
+    file!(
+        "app/src/main/res/mipmap-xxxhdpi/ic_launcher.png",
+        "../templates/android-rs/app/src/main/res/mipmap-xxxhdpi/ic_launcher.png"
+    ),
 ];
 
 pub fn android_dir(project: &Project) -> std::path::PathBuf {
-    project.dir.join("android-rs")
+    project.dir.join("android")
 }
 
-/// Flutter's Gradle plugin reads this file from the packaged project, which
-/// may differ from the conventional `android/` project updated by pub get.
+/// Keeps Flutter's existing settings alongside the selected toolchain paths.
 pub fn ensure_local_properties(project: &Project, flutter_root: &Path, sdk: &Path) -> Result<()> {
     let destination = android_dir(project).join("local.properties");
-    let conventional = project.dir.join("android/local.properties");
     let existing = if destination.is_file() {
         fs::read_to_string(&destination)?
-    } else if conventional.is_file() {
-        fs::read_to_string(conventional)?
     } else {
         String::new()
     };
@@ -119,22 +135,113 @@ pub fn ensure_local_properties(project: &Project, flutter_root: &Path, sdk: &Pat
     Ok(())
 }
 
-/// `<org>.<project>.rs`, so the Rust shell can be installed next to the app
-/// built from Flutter's own `android/` directory.
+/// Keep the established `<org>.<project>.rs` default application ID.
 pub fn default_application_id(org: &str, project_name: &str) -> String {
     format!("{org}.{project_name}.rs")
 }
 
-/// Creates `android-rs/` unless it exists. Returns whether it was created.
+pub fn is_rlutter_project(dir: &Path) -> bool {
+    fs::read_to_string(dir.join("settings.gradle"))
+        .is_ok_and(|settings| settings.contains("rlutterFlutterRoot"))
+        || fs::read_to_string(dir.join("app/src/main/AndroidManifest.xml"))
+            .is_ok_and(|manifest| manifest.contains("dev.flutter.rs.RustActivity"))
+}
+
+/// Creates or migrates the Android project. Returns whether it was generated.
 pub fn ensure(project: &Project, org: &str) -> Result<bool> {
+    let tooling = project.flutter_rs_dir();
+    fs::create_dir_all(&tooling)?;
+    let lock = fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(tooling.join("android-project.lock"))?;
+    lock.lock()?;
+
     let dir = android_dir(project);
-    if dir.join("app").join("build.gradle").is_file() {
+    let legacy = project.dir.join("android-rs");
+    let has_legacy = legacy.join("app/build.gradle").is_file();
+    if has_legacy {
+        replace_project(&dir, &legacy)?;
+        eprintln!("Moved {} to {}", legacy.display(), dir.display());
+    }
+    if has_legacy || is_rlutter_project(&dir) {
         migrate_legacy(project)?;
         disable_release_shrinking(project)?;
         write_activity(project)?;
-        expose_to_flutter(project)?;
         return Ok(false);
     }
+
+    // Generate before moving the old project out of the way. A failed scaffold
+    // can be retried without having touched the user's active Android project.
+    let staging = tooling.join("android-project-staging");
+    write_project(&staging, project, org)?;
+    replace_project(&dir, &staging)?;
+    Ok(true)
+}
+
+fn same_directory(first: &Path, second: &Path) -> bool {
+    match (first.canonicalize(), second.canonicalize()) {
+        (Ok(first), Ok(second)) => first == second,
+        _ => false,
+    }
+}
+
+fn replace_project(destination: &Path, source: &Path) -> Result<()> {
+    let metadata = match fs::symlink_metadata(destination) {
+        Ok(metadata) => Some(metadata),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+        Err(error) => {
+            return Err(error).with_context(|| format!("inspect {}", destination.display()));
+        }
+    };
+    let mut backup = None;
+    if let Some(metadata) = metadata {
+        if metadata.is_symlink() && same_directory(destination, source) {
+            crate::util::remove_path(destination)?;
+        } else {
+            let path = destination.with_file_name("android.flutter-backup");
+            match fs::symlink_metadata(&path) {
+                Ok(_) => bail!(
+                    "cannot back up {}: {} already exists",
+                    destination.display(),
+                    path.display()
+                ),
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                Err(error) => {
+                    return Err(error).with_context(|| format!("inspect {}", path.display()));
+                }
+            }
+            fs::rename(destination, &path).with_context(|| {
+                format!("back up {} to {}", destination.display(), path.display())
+            })?;
+            backup = Some(path);
+        }
+    }
+    if let Err(error) = fs::rename(source, destination) {
+        if let Some(backup) = backup {
+            fs::rename(&backup, destination).with_context(|| {
+                format!(
+                    "could not move {} to {} ({error}) or restore the original from {}",
+                    source.display(),
+                    destination.display(),
+                    backup.display()
+                )
+            })?;
+        }
+        return Err(error)
+            .with_context(|| format!("move {} to {}", source.display(), destination.display()));
+    }
+    if let Some(backup) = backup {
+        eprintln!(
+            "Backed up the previous Android project to {}",
+            backup.display()
+        );
+    }
+    Ok(())
+}
+
+fn write_project(dir: &Path, project: &Project, org: &str) -> Result<()> {
     let application_id = default_application_id(org, &project.name);
     for file in FILES {
         let destination = dir.join(file.path);
@@ -157,8 +264,7 @@ pub fn ensure(project: &Project, org: &str) -> Result<bool> {
             }
         }
     }
-    expose_to_flutter(project)?;
-    Ok(true)
+    Ok(())
 }
 
 fn disable_release_shrinking(project: &Project) -> Result<()> {
@@ -171,31 +277,16 @@ fn disable_release_shrinking(project: &Project) -> Result<()> {
     Ok(())
 }
 
-fn expose_to_flutter(project: &Project) -> Result<()> {
-    let android = project.dir.join("android");
-    if fs::symlink_metadata(&android).is_err() {
-        crate::util::replace_link(&android, Path::new("android-rs"))?;
-    }
-    Ok(())
-}
-
-/// Flutter writes its Java registrant under the conventional `android/`
-/// directory. Existing Flutter apps may keep a separate Android project, so
-/// copy the tool-generated source into the `android-rs/` app that we package.
-pub fn sync_plugin_registrant(project: &Project) -> Result<()> {
+/// Flutter writes the Java registrant into the same Android project we package.
+pub fn ensure_plugin_registrant(project: &Project) -> Result<()> {
     const REGISTRANT: &str = "app/src/main/java/io/flutter/plugins/GeneratedPluginRegistrant.java";
-    let source = project.dir.join("android").join(REGISTRANT);
     let destination = android_dir(project).join(REGISTRANT);
-    if source.is_file() {
-        if source.canonicalize()? != destination.canonicalize().unwrap_or_default() {
-            crate::util::write_if_changed(&destination, &fs::read_to_string(&source)?)?;
-        }
-    } else {
+    if !destination.is_file() {
         let metadata = project.dir.join(".flutter-plugins-dependencies");
         if metadata.is_file() {
             anyhow::bail!(
                 "Flutter did not generate {} for Android plugins; run `flutter pub get`",
-                source.display()
+                destination.display()
             );
         }
         crate::util::write_if_changed(
@@ -311,7 +402,7 @@ fn migrate_legacy(project: &Project) -> Result<()> {
     manifest = manifest.replace("</application>", "    <meta-data android:name=\"flutterEmbedding\" android:value=\"2\" />\n    </application>");
     fs::write(manifest_path, manifest)?;
     eprintln!(
-        "Migrated android-rs to FlutterActivity; previous configuration saved in {}",
+        "Migrated the Android project to FlutterActivity; previous configuration saved in {}",
         backup.display()
     );
     Ok(())
@@ -419,6 +510,13 @@ mod tests {
         );
         assert_eq!(application_id(&p).unwrap(), "dev.example.demo_app.rs");
         assert!(p.dir.join("android/app/build.gradle").is_file());
+        assert!(!dir.is_symlink());
+        assert!(!p.dir.join("android-rs").exists());
+        assert!(manifest.contains("android:icon=\"@mipmap/ic_launcher\""));
+        assert!(
+            dir.join("app/src/main/res/mipmap-mdpi/ic_launcher.png")
+                .is_file()
+        );
     }
 
     #[test]
@@ -435,18 +533,6 @@ mod tests {
         );
         ensure_local_properties(&p, Path::new("/flutter"), Path::new("/sdk")).unwrap();
         assert_eq!(fs::read_to_string(path).unwrap(), contents);
-
-        let existing_android = project("android_local_properties_existing_project");
-        let conventional = existing_android.dir.join("android/local.properties");
-        fs::create_dir_all(conventional.parent().unwrap()).unwrap();
-        fs::write(&conventional, "flutter.versionName=2.0\nflutter.sdk=/old\n").unwrap();
-        ensure(&existing_android, "dev.example").unwrap();
-        ensure_local_properties(&existing_android, Path::new("/flutter"), Path::new("/sdk"))
-            .unwrap();
-        assert_eq!(
-            fs::read_to_string(android_dir(&existing_android).join("local.properties")).unwrap(),
-            "flutter.versionName=2.0\nsdk.dir=/sdk\nflutter.sdk=/flutter\n"
-        );
     }
 
     #[test]
@@ -468,29 +554,46 @@ mod tests {
     }
 
     #[test]
-    fn conventional_android_project_registrant_is_packaged_by_android_rs() {
-        let p = project("android_plugin_registrant");
-        let source = p
-            .dir
-            .join("android/app/src/main/java/io/flutter/plugins/GeneratedPluginRegistrant.java");
-        fs::create_dir_all(source.parent().unwrap()).unwrap();
-        fs::write(&source, "package io.flutter.plugins; // native plugin\n").unwrap();
-        ensure(&p, "com.example").unwrap();
-        sync_plugin_registrant(&p).unwrap();
-        let destination = android_dir(&p)
-            .join("app/src/main/java/io/flutter/plugins/GeneratedPluginRegistrant.java");
+    fn existing_rlutter_project_replaces_stock_android_after_backup() {
+        let p = project("android_both_directories");
+        let legacy = p.dir.join("android-rs");
+        write_project(&legacy, &p, "my.company").unwrap();
+        let dir = android_dir(&p);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("custom.gradle"), "stock configuration").unwrap();
+        let icon = Path::new("app/src/main/res/mipmap-mdpi/ic_launcher.png");
+        fs::write(legacy.join(icon), "custom icon").unwrap();
+
+        assert!(!ensure(&p, "com.example").unwrap());
+        assert!(!ensure(&p, "com.example").unwrap());
+        assert!(!legacy.exists());
+        assert_eq!(application_id(&p).unwrap(), "my.company.demo_app.rs");
+        assert_eq!(fs::read_to_string(dir.join(icon)).unwrap(), "custom icon");
         assert_eq!(
-            fs::read_to_string(&destination).unwrap(),
-            fs::read_to_string(&source).unwrap()
+            fs::read_to_string(p.dir.join("android.flutter-backup/custom.gradle")).unwrap(),
+            "stock configuration"
         );
-        assert!(!p.dir.join("android").is_symlink());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn old_android_symlink_is_replaced_with_the_real_project() {
+        let p = project("android_symlink_migration");
+        let legacy = p.dir.join("android-rs");
+        write_project(&legacy, &p, "dev.example").unwrap();
+        let dir = android_dir(&p);
+        crate::util::replace_link(&dir, Path::new("android-rs")).unwrap();
+        assert!(!ensure(&p, "com.example").unwrap());
+        assert!(dir.is_dir() && !dir.is_symlink());
+        assert!(!legacy.exists());
+        assert!(!p.dir.join("android.flutter-backup").exists());
     }
 
     #[test]
     fn no_plugin_project_gets_an_empty_registrant() {
         let p = project("android_no_plugin_registrant");
         ensure(&p, "com.example").unwrap();
-        sync_plugin_registrant(&p).unwrap();
+        ensure_plugin_registrant(&p).unwrap();
         assert!(
             android_dir(&p)
                 .join("app/src/main/java/io/flutter/plugins/GeneratedPluginRegistrant.java")
@@ -501,7 +604,7 @@ mod tests {
     #[test]
     fn gameactivity_migration_keeps_user_configuration_and_its_backup() {
         let p = project("android_project_migrate");
-        let dir = android_dir(&p);
+        let dir = p.dir.join("android-rs");
         fs::create_dir_all(dir.join("app/src/main")).unwrap();
         fs::create_dir_all(dir.join("gradle/wrapper")).unwrap();
         fs::write(
@@ -523,6 +626,7 @@ mod tests {
         fs::write(dir.join("app/build.gradle"), "plugins {\n    id \"com.android.application\"\n}\nandroid {\n    defaultConfig {\n        applicationId \"custom.example\"\n    }\n    sourceSets { main { jniLibs.srcDirs = [\"${rlutterStageDir}/jniLibs\"] } }\n}\ndependencies { implementation \"androidx.games:games-activity:4.4.0\" }\n").unwrap();
         fs::write(dir.join("app/src/main/AndroidManifest.xml"), "<manifest><uses-permission android:name=\"android.permission.CAMERA\"/><application><activity android:name=\"com.google.androidgamesdk.GameActivity\" /></application></manifest>\n").unwrap();
         assert!(!ensure(&p, "unused").unwrap());
+        let dir = android_dir(&p);
         let manifest = fs::read_to_string(dir.join("app/src/main/AndroidManifest.xml")).unwrap();
         assert!(manifest.contains("android.permission.CAMERA"));
         assert!(manifest.contains("dev.flutter.rs.RustActivity"));

@@ -9,6 +9,29 @@ For standalone `rlutter`, use the workflows below; FVM is not required. For
 the Flutter-tool workflow, install the fork with FVM first. If FVM is not yet
 configured, use the sibling `fvm` skill.
 
+## Standalone rlutter: opt into platforms
+
+`rlutter create --rust-platforms=linux,windows,android my_app` writes this
+configuration to `pubspec.yaml`:
+
+```yaml
+rust-shell:
+  linux: true
+  windows: true
+  android: true
+```
+
+Omitted or `false` platforms are disabled. `macos: true` is also supported.
+Existing `rust-shell: true` projects still work. Edit an existing platform map
+directly to opt in to another target.
+
+On Android, `rlutter build android` uses the real `android/` Gradle project and
+produces an APK under `android/app/build/outputs/apk/`. Existing `android-rs/`
+projects move to `android/` when rlutter prepares that target. If there was a
+separate Android project, it moves to `android.flutter-backup/`; review that
+backup for any configuration you still want in the active app. New projects
+include a launcher icon that `flutter_launcher_icons` can replace.
+
 ## Create a new application
 
 ```sh
@@ -152,8 +175,8 @@ another target unless a corresponding fork release is available.
 
 ## Headless agent verification (standalone rlutter)
 
-Run from a generated Rust-shell application root (`rust-shell: true` and
-`runner-rs/`). Use `rlutter create .` to add the shell to an existing app, or
+Run from a generated Rust-shell application root with Linux enabled and
+`runner-rs/`. Use `rlutter create .` to add the shell to an existing app, or
 `rlutter create my_app` for a new app. Headless execution currently requires
 Linux x64 and a working Vulkan driver, including qualified Mesa llvmpipe on
 CPU-only hosts. No display server or Xvfb is needed.

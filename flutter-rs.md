@@ -813,10 +813,12 @@ rlutter build android --release
 Flutter's own platform directories: arguments after `--` are forwarded to it
 (`rlutter create my_app -- --platforms=android,web`).
 
-The generated project contains `runner-rs/` (and `android-rs/` when Android is
-requested). Android builds expose `android-rs/` through an `android/` link when
-there is no conventional Android project, so Flutter can discover and generate
-plugin registration. Other platforms (Windows, web, macOS, iOS) are not implemented yet;
+The generated project contains `runner-rs/` and an `android/` Gradle project
+when Android is enabled under `rust-shell` in `pubspec.yaml`. Flutter generates
+plugin registration in the same project rlutter packages. When preparing the
+Android target, rlutter moves legacy `android-rs/` projects into `android/` and
+backs up a separate existing `android/` as `android.flutter-backup/`.
+For other platforms,
 the intended direction is generating their packaging projects into build output:
 
 ```text
@@ -826,7 +828,7 @@ the intended direction is generating their packaging projects into build output:
 .dart_tool/flutter_build/rust_shell/ios/
 ```
 
-Android packaging lives in the generated, user-owned `android-rs/` Gradle
+Android packaging lives in the generated, user-owned `android/` Gradle
 project (manifest, signing configuration, resources). Its release build disables
 R8 shrinking because Dart JNI bindings can look up Java plugin methods by name;
 R8 cannot see those references. Apple platforms still
@@ -955,7 +957,7 @@ content without Dart rebuilds and without CPU readback.
   input, accessibility, plugins, and lifecycle.
 - Share the Rust wgpu Vulkan device with Impeller through a private attachment
   hook, while the Android embedding presents the surface.
-- Keep `android-rs/` as the Gradle project for manifest, resources, signing,
+- Use `android/` as the Gradle project for manifest, resources, signing,
   and Rust libraries; let Flutter's Gradle plugin build Dart and native plugins.
 - Validate suspension, surface recreation, memory pressure, and Rust texture
   rendering on Android hardware.

@@ -44,7 +44,7 @@ pub fn build_android(
     }
     check_abis(abis)?;
     let project = Project::discover()?;
-    project.require_rust_shell()?;
+    project.require_rust_shell(crate::cli::RustPlatform::Android)?;
     let toolchain = Toolchain::discover()?;
     // Flutter's pub get discovers Android plugins only for projects with an
     // android/ directory. Make the generated Android project visible first.
@@ -54,7 +54,7 @@ pub fn build_android(
         Ok(())
     })?;
     android_project::ensure_local_properties(&project, ctx.flutter.root(), &toolchain.sdk)?;
-    android_project::sync_plugin_registrant(&project)?;
+    android_project::ensure_plugin_registrant(&project)?;
     let host = sdk::link_host(&project, &ctx.flutter, &ctx.sources, mode)?;
     let mut outputs = Vec::new();
     for &abi in abis {

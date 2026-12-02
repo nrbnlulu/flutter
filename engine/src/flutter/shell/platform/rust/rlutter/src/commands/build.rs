@@ -149,7 +149,7 @@ fn build_desktop_with_staging(
     if std::env::consts::OS != platform || !supported_arch {
         bail!("{platform} desktop builds require a native {platform} host");
     }
-    project.require_rust_shell()?;
+    project.require_rust_shell(crate::cli::RustPlatform::host())?;
     let engine = prepare(ctx, &project, mode)?;
 
     let runner = runner_binary(&project, mode);

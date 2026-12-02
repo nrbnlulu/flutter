@@ -1,6 +1,7 @@
 //! The Flutter application being built.
 
 use std::{
+    collections::BTreeMap,
     env, fs,
     path::{Path, PathBuf},
 };
@@ -8,18 +9,33 @@ use std::{
 use anyhow::{Context, Result, bail};
 use serde::Deserialize;
 
+use crate::cli::RustPlatform;
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(untagged)]
+pub enum RustShell {
+    Legacy(bool),
+    Platforms(BTreeMap<RustPlatform, bool>),
+}
+
+impl Default for RustShell {
+    fn default() -> Self {
+        Self::Legacy(false)
+    }
+}
+
 #[derive(Deserialize)]
 struct Pubspec {
     name: String,
     #[serde(rename = "rust-shell", default)]
-    rust_shell: bool,
+    rust_shell: RustShell,
 }
 
 #[derive(Debug, Clone)]
 pub struct Project {
     pub dir: PathBuf,
     pub name: String,
-    pub rust_shell: bool,
+    pub rust_shell: RustShell,
 }
 
 impl Project {
@@ -50,12 +66,32 @@ impl Project {
         )
     }
 
-    pub fn require_rust_shell(&self) -> Result<()> {
-        if !self.rust_shell || !self.runner_dir().join("Cargo.toml").is_file() {
+    pub fn rust_shell_enabled(&self, platform: RustPlatform) -> bool {
+        match &self.rust_shell {
+            RustShell::Legacy(enabled) => *enabled,
+            RustShell::Platforms(platforms) => platforms.get(&platform) == Some(&true),
+        }
+    }
+
+    pub fn require_rust_shell(&self, platform: RustPlatform) -> Result<()> {
+        if matches!(self.rust_shell, RustShell::Legacy(false))
+            || !self.runner_dir().join("Cargo.toml").is_file()
+        {
             bail!(
                 "{} is not a Rust-shell project. Run `rlutter create` (in a new directory, or \
                  an existing Flutter project) to add the Rust shell.",
                 self.name
+            );
+        }
+        self.require_platform(platform)
+    }
+
+    pub fn require_platform(&self, platform: RustPlatform) -> Result<()> {
+        if !self.rust_shell_enabled(platform) {
+            bail!(
+                "the Rust shell is not enabled for {} in pubspec.yaml; set `{}: true` under `rust-shell`",
+                platform.name(),
+                platform.name()
             );
         }
         Ok(())
@@ -87,10 +123,13 @@ impl Project {
     }
 }
 
-/// Inserts `rust-shell: true` after the top-level `name:` line, keeping the
+/// Inserts a platform map after the top-level `name:` line, keeping the
 /// rest of the file (comments, ordering) untouched. Returns `None` if the key
 /// is already present.
-pub fn enable_rust_shell_in_pubspec(pubspec: &str) -> Result<Option<String>> {
+pub fn enable_rust_shell_in_pubspec(
+    pubspec: &str,
+    platforms: &[RustPlatform],
+) -> Result<Option<String>> {
     if pubspec.lines().any(|l| l.starts_with("rust-shell:")) {
         return Ok(None);
     }
@@ -102,7 +141,14 @@ pub fn enable_rust_shell_in_pubspec(pubspec: &str) -> Result<Option<String>> {
             if !line.ends_with('\n') {
                 out.push('\n');
             }
-            out.push_str("rust-shell: true\n");
+            out.push_str("rust-shell:\n");
+            for platform in platforms
+                .iter()
+                .copied()
+                .collect::<std::collections::BTreeSet<_>>()
+            {
+                out.push_str(&format!("  {}: true\n", platform.name()));
+            }
             inserted = true;
         }
     }
@@ -127,9 +173,10 @@ mod tests {
         .unwrap();
         let project = Project::load(&dir).unwrap();
         assert_eq!(project.name, "demo");
-        assert!(project.rust_shell);
+        assert!(project.rust_shell_enabled(RustPlatform::Linux));
+        assert!(project.rust_shell_enabled(RustPlatform::Android));
         assert!(
-            project.require_rust_shell().is_err(),
+            project.require_rust_shell(RustPlatform::Linux).is_err(),
             "runner-rs/Cargo.toml is missing"
         );
     }
@@ -138,23 +185,57 @@ mod tests {
     fn flag_defaults_to_false() {
         let dir = tempdir("project_default");
         fs::write(dir.join("pubspec.yaml"), "name: demo\n").unwrap();
-        assert!(!Project::load(&dir).unwrap().rust_shell);
+        assert!(
+            !Project::load(&dir)
+                .unwrap()
+                .rust_shell_enabled(RustPlatform::Linux)
+        );
+    }
+
+    #[test]
+    fn platform_map_enables_only_explicit_true_entries() {
+        let dir = tempdir("project_platforms");
+        fs::write(
+            dir.join("pubspec.yaml"),
+            "name: demo\nrust-shell:\n  linux: true\n  windows: false\n  android: true\n",
+        )
+        .unwrap();
+        fs::create_dir(dir.join("runner-rs")).unwrap();
+        fs::write(dir.join("runner-rs/Cargo.toml"), "").unwrap();
+        let project = Project::load(&dir).unwrap();
+        assert!(project.require_rust_shell(RustPlatform::Linux).is_ok());
+        assert!(project.require_rust_shell(RustPlatform::Android).is_ok());
+        assert!(!project.rust_shell_enabled(RustPlatform::Macos));
+        assert!(!project.rust_shell_enabled(RustPlatform::Windows));
     }
 
     #[test]
     fn pubspec_patch_inserts_after_name_and_is_idempotent() {
         let original = "# header\nname: demo\ndescription: x\n";
-        let patched = enable_rust_shell_in_pubspec(original).unwrap().unwrap();
+        let platforms = [
+            RustPlatform::Linux,
+            RustPlatform::Android,
+            RustPlatform::Linux,
+        ];
+        let patched = enable_rust_shell_in_pubspec(original, &platforms)
+            .unwrap()
+            .unwrap();
         assert_eq!(
             patched,
-            "# header\nname: demo\nrust-shell: true\ndescription: x\n"
+            "# header\nname: demo\nrust-shell:\n  linux: true\n  android: true\ndescription: x\n"
         );
-        assert!(enable_rust_shell_in_pubspec(&patched).unwrap().is_none());
+        assert!(
+            enable_rust_shell_in_pubspec(&patched, &platforms)
+                .unwrap()
+                .is_none()
+        );
     }
 
     #[test]
     fn pubspec_patch_handles_missing_trailing_newline() {
-        let patched = enable_rust_shell_in_pubspec("name: demo").unwrap().unwrap();
-        assert_eq!(patched, "name: demo\nrust-shell: true\n");
+        let patched = enable_rust_shell_in_pubspec("name: demo", &[RustPlatform::Macos])
+            .unwrap()
+            .unwrap();
+        assert_eq!(patched, "name: demo\nrust-shell:\n  macos: true\n");
     }
 }

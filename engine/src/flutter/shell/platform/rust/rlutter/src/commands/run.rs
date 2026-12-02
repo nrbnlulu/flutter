@@ -31,7 +31,24 @@ pub fn run_app(ctx: &Ctx, args: &RunArgs) -> Result<i32> {
         }
         host
     } else {
-        device::select(device::discover(), args.device.as_deref())?
+        let mut devices = device::discover();
+        if args.device.is_none() {
+            let project = crate::project::Project::discover()?;
+            let host = crate::cli::RustPlatform::host();
+            let android = crate::cli::RustPlatform::Android;
+            if !project.rust_shell_enabled(host) && !project.rust_shell_enabled(android) {
+                project.require_rust_shell(host)?;
+            }
+            devices.retain(|device| {
+                let platform = if device.platform() == "android" {
+                    android
+                } else {
+                    host
+                };
+                project.rust_shell_enabled(platform)
+            });
+        }
+        device::select(devices, args.device.as_deref())?
     };
     if let Some(path) = &args.vm_service_info_file {
         if !mode.config().vm_service || !matches!(device.platform(), "linux" | "macos" | "windows")
